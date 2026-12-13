@@ -1,0 +1,7 @@
+.git
+.gitignore
+docs
+*.md
+firestore.rules
+firestore.indexes.json
+firebase.json

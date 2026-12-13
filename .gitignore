@@ -1,0 +1,10 @@
+node_modules/
+.env
+.env.*
+*.log
+.firebase/
+.DS_Store
+# Không bao giờ commit khóa bí mật / service account
+service-account*.json
+*-key.json
+*.pem

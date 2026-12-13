@@ -1,0 +1,98 @@
+rules_version = '2';
+
+// Nắng Sớm Coffee - Firestore Security Rules
+// Nguyên tắc: mặc định chặn tất cả; chỉ mở đúng những gì app cần (xem docs/SPEC.md mục 7).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    // Admin = tài khoản có users/{uid}.role == 'admin' (chỉ cấp thủ công trong Firebase Console)
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function validProduct(p) {
+      return p.name is string && p.name.size() > 0 && p.name.size() <= 60
+        && p.price is int && p.price >= 1000 && p.price <= 1000000
+        && p.category in ['Cà phê', 'Trà', 'Đá xay', 'Bánh']
+        && p.available is bool
+        && (!('description' in p) || (p.description is string && p.description.size() <= 120));
+    }
+
+    // ---------------------------------------------------------------- users
+    match /users/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+
+      // Khách tự tạo hồ sơ của mình và CHỈ được với role = customer (không thể tự phong admin).
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['email', 'displayName', 'phone', 'role', 'createdAt'])
+        && request.resource.data.role == 'customer'
+        && request.resource.data.displayName is string && request.resource.data.displayName.size() <= 60
+        && request.resource.data.phone is string && request.resource.data.phone.size() <= 15;
+
+      // Chỉ được sửa tên và số điện thoại, không được đụng tới role.
+      allow update: if isOwner(uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'phone'])
+        && request.resource.data.displayName is string && request.resource.data.displayName.size() <= 60
+        && request.resource.data.phone is string && request.resource.data.phone.size() <= 15;
+
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------- products
+    match /products/{productId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && validProduct(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // --------------------------------------------------------------- orders
+    match /orders/{orderId} {
+      // Khách đọc đơn của mình (query phải có where uid == mình); admin đọc tất cả.
+      allow read: if signedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['uid', 'customerName', 'phone', 'items', 'total', 'pickupTime', 'note', 'status', 'createdAt'])
+        && request.resource.data.keys().hasAll(['uid', 'customerName', 'phone', 'items', 'total', 'pickupTime', 'note', 'status', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'new'
+        && request.resource.data.customerName is string
+        && request.resource.data.customerName.size() > 0 && request.resource.data.customerName.size() <= 60
+        && request.resource.data.phone is string
+        && request.resource.data.phone.size() >= 9 && request.resource.data.phone.size() <= 15
+        && request.resource.data.items is list
+        && request.resource.data.items.size() > 0 && request.resource.data.items.size() <= 30
+        && request.resource.data.total is int
+        && request.resource.data.total > 0 && request.resource.data.total <= 50000000
+        && request.resource.data.pickupTime is timestamp
+        && request.resource.data.pickupTime > request.time
+        && request.resource.data.note is string && request.resource.data.note.size() <= 200
+        && request.resource.data.createdAt == request.time;
+
+      allow update: if signedIn() && (
+        // Admin: chỉ đổi trạng thái (và mốc thời gian đi kèm)
+        (isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'readyAt'])
+          && request.resource.data.status in ['new', 'preparing', 'ready', 'done', 'cancelled'])
+        ||
+        // Khách: chỉ được hủy đơn CỦA MÌNH khi đơn còn ở trạng thái "new"
+        (resource.data.uid == request.auth.uid
+          && resource.data.status == 'new'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+          && request.resource.data.status == 'cancelled')
+      );
+
+      allow delete: if false;
+    }
+  }
+}
